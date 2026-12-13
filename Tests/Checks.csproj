@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework><LangVersion>latest</LangVersion>
+    <AssemblyName>SilverpineRpgCombat.Checks</AssemblyName><NuGetAudit>false</NuGetAudit>
+    <Managed>../../../Silverpine_Data/Managed</Managed><Core>../../../BepInEx/core</Core>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../SilverpineRpgCombat.csproj;../../CompanionParty/CompanionParty.csproj" Private="false" />
+    <Reference Include="$(Core)/BepInEx.dll;$(Core)/0Harmony.dll;$(Managed)/Assembly-CSharp.dll;$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll;../../../BepInEx/plugins/ModdingTools/ModdingTools.dll" Private="false" />
+  </ItemGroup>
+</Project>

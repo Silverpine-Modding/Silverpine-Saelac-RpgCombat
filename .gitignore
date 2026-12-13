@@ -1,0 +1,10 @@
+**/bin/
+**/obj/
+__pycache__/
+.vs/
+.idea/
+*.user
+*.suo
+*.dll
+*.exe
+*.pdb

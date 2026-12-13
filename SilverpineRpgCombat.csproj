@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Version>0.3.0</Version>
+    <NuGetAudit>false</NuGetAudit>
+    <DebugType>none</DebugType>
+    <GameDir Condition="'$(GameDir)' == ''">../..</GameDir>
+    <Managed>$(GameDir)/Silverpine_Data/Managed</Managed>
+    <Core>$(GameDir)/BepInEx/core</Core>
+    <Framework>$(GameDir)/BepInEx/plugins/ModdingTools</Framework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="Tests/**/*.cs" />
+    <Reference Include="$(Core)/BepInEx.dll;$(Core)/0Harmony.dll;$(Framework)/ModdingTools.dll;$(Framework)/Newtonsoft.Json.dll;$(Managed)/Assembly-CSharp.dll;$(Managed)/UnityEngine*.dll;$(Managed)/Unity.TextMeshPro.dll" Private="false" />
+    <ProjectReference Include="../CompanionParty/CompanionParty.csproj" Private="false" Condition="Exists('../CompanionParty/CompanionParty.csproj')" />
+    <Reference Include="CompanionParty" Private="false" Condition="!Exists('../CompanionParty/CompanionParty.csproj')">
+      <HintPath>$(GameDir)/BepInEx/plugins/CompanionParty/CompanionParty.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>
