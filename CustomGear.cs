@@ -22,11 +22,11 @@ internal static class CustomGear
 
     internal static void Install()
     {
-        if (!Chainloader.PluginInfos.TryGetValue(Loader, out var info)) return;
+        if (!Chainloader.PluginInfos.TryGetValue(Loader, out var info) || !info.Instance) return;
         var asm = info.Instance.GetType().Assembly;
         var json = asm.GetType("SilverpineMods.CustomItemLoader.CustomItemApi")?.GetMethod("GetItemExtensionJson");
         if (json != null) extension = (Func<string, string, string>)json.CreateDelegate(typeof(Func<string, string, string>));
-        if (!Chainloader.PluginInfos.ContainsKey(Expansion)) return;
+        if (!Chainloader.PluginInfos.TryGetValue(Expansion, out var expansion) || !expansion.Instance) return;
         var field = asm.GetType("SilverpineMods.CustomItemLoader.CustomAttributeModifierApi")?.GetMethod("GetModifier");
         if (field != null) modifier = (Func<Item, string, float>)field.CreateDelegate(typeof(Func<Item, string, float>));
     }
@@ -53,6 +53,15 @@ internal static class CustomGear
 internal sealed class GearBonuses
 {
     internal float Critical, Parry, Reflect, Potency, Regeneration, Speed;
+    internal void ReadCompanion(object stats)
+    {
+        Critical = Fighter.Read(stats, "Crit", 0f);
+        Parry = Fighter.Read(stats, "Parry", 0f);
+        Reflect = Fighter.Read(stats, "Reflect", 0f);
+        Potency = Fighter.Read(stats, "Potency", 1f);
+        Regeneration = Fighter.Read(stats, "Regen", 0f);
+        Speed = Fighter.Read(stats, "Speed", 0f);
+    }
     internal void Read(IEnumerable<Item> worn)
     {
         Critical = Parry = Reflect = Potency = Regeneration = Speed = 0;
@@ -66,8 +75,9 @@ internal sealed class GearBonuses
             Potency += CustomGear.Value(item, "potionPotencyMultiplier");
             Regeneration += CustomGear.Value(item, "healthRegenerationPerTurn");
             Speed += CustomGear.Value(item, "speedBonus");
-            foreach (var magic in item.GetItemComponents<ItemComponent_Enchantment>())
+            foreach (var component in Fighter.Components(item))
             {
+                if (component is not ItemComponent_Enchantment magic) continue;
                 switch (magic.enchantmentType)
                 {
                     case ItemComponent_Enchantment.EnchantmentType.Precision: Critical += .05f; break;

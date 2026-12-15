@@ -16,7 +16,7 @@ internal sealed class CombatHost : MonoBehaviour
     internal Battle Battle;
     internal BattleView View;
     private GameObject attacker, defender;
-    internal Item OpeningBow;
+    private Item openingBow;
     private bool pending, finishing;
     private readonly HashSet<Enemy> escaped = new();
     private readonly List<GameObject> contacts = new();
@@ -41,7 +41,7 @@ internal sealed class CombatHost : MonoBehaviour
     {
         StopAllCoroutines();
         Playing = pending = finishing = Settings = false; Battle = null; contacts.Clear();
-        attacker = defender = null; OpeningBow = null;
+        attacker = defender = null; openingBow = null;
         var old = session; session = null;
         if (View) View.Release();
         old?.Close();
@@ -58,17 +58,26 @@ internal sealed class CombatHost : MonoBehaviour
     }
     private void EnsureView() { if (!View) View = gameObject.AddComponent<BattleView>(); }
     private static bool Character(GameObject go) => go && (go == Player.Instance.gameObject || go.GetComponent<Enemy>() || go.GetComponent<NeuralNPC>());
-    internal static bool Contact(GameObject source, GameObject target)
+    internal bool IsEscaped(Enemy enemy)
     {
-        if (!Ready || !source || !target || source == target || !Character(source) || !Character(target)) return false;
+        if (!escaped.Contains(enemy)) return false;
+        if (enemy && enemy.isActiveAndEnabled && (enemy.transform.position - transform.position).sqrMagnitude <= 49 &&
+            TurfCollider.CanSeePlayer(enemy.transform)) return true;
+        escaped.Remove(enemy);
+        return false;
+    }
+    internal static bool Contact(GameObject source, GameObject target, Item bow = null)
+    {
+        if (!source || !target || source == target || !Ready || !Character(source) || !Character(target)) return false;
         if (IsParty(source) && IsParty(target)) return true;
         var host = Ensure();
         var enemy = source.GetComponent<Enemy>() ?? target.GetComponent<Enemy>();
         if (enemy && (Plugin.Pacified(enemy) || !enemy.isActiveAndEnabled || enemy.GetComponent<Damagable>()?.HP <= 0)) return true;
         if (source == Player.Instance.gameObject && enemy) host.escaped.Remove(enemy);
-        if (enemy && host.escaped.Contains(enemy)) return true;
-        if (host.pending) { host.AddContact(source); host.AddContact(target); return true; }
+        if (enemy && host.IsEscaped(enemy)) return true;
         if (host.Battle != null) return true;
+        if (bow != null) host.openingBow = bow;
+        if (host.pending) { host.AddContact(source); host.AddContact(target); return true; }
         if (host.Settings) host.Close();
         host.pending = true;
         host.attacker = source; host.defender = target;
@@ -79,10 +88,8 @@ internal sealed class CombatHost : MonoBehaviour
     private void AddContact(GameObject go) { if (!contacts.Contains(go)) contacts.Add(go); }
     private void Update()
     {
-        if (escaped.Count != 0 && Player.Instance)
-            escaped.RemoveWhere(e => !e || !e.isActiveAndEnabled || Vector2.Distance(e.transform.position, transform.position) > 7 ||
-                !TurfCollider.CanSeePlayer(e.transform));
-        if (!Ready) { if (Busy || Settings) Close(); return; }
+        if (!pending && Battle == null && !Settings) return;
+        if (!Ready) { Close(); return; }
         if (Settings && session == null && Input.GetKeyDown(KeyCode.Escape)) { if (!View.TryBack()) Close(); return; }
         if (pending && !ActionQueue.Instance.turnBeingProcessed)
         {
@@ -99,7 +106,7 @@ internal sealed class CombatHost : MonoBehaviour
         (go.TryGetComponent<NeuralNPC>(out var npc) && Plugin.Recruited(npc));
     private void Begin()
     {
-        if (!attacker || !defender) { Close(); return; }
+        if (!attacker || !defender || !attacker.activeInHierarchy || !defender.activeInHierarchy) { Close(); return; }
         var player = Player.Instance.gameObject;
         var primary = defender.GetComponent<Enemy>() ? defender : attacker.GetComponent<Enemy>() ? attacker :
             IsParty(attacker) ? defender : attacker;
@@ -118,18 +125,27 @@ internal sealed class CombatHost : MonoBehaviour
         }
         var foes = new List<GameObject> { primary };
         foreach (var go in contacts)
-            if (go && go.GetComponent<Enemy>() && !allies.Contains(go) && !foes.Contains(go)) foes.Add(go);
+            if (go && go.activeInHierarchy && go.GetComponent<Enemy>() && !allies.Contains(go) && !foes.Contains(go)) foes.Add(go);
         if (primary.GetComponent<Enemy>() && Enemy.allEnemies != null)
+        {
+            var origin = primary.transform.GetVector2IntPosition();
             foreach (var e in Enemy.allEnemies)
-                if (e && e.gameObject != primary && e.isActiveAndEnabled && !escaped.Contains(e) && !Plugin.Pacified(e) &&
-                    !Fighter.Read(e, "passive", false) && e.GetComponent<Damagable>()?.HP > 0 && Nearby(primary, e.gameObject, 3) &&
-                    Nearby(partner, e.gameObject, 6) && !foes.Contains(e.gameObject)) foes.Add(e.gameObject);
+            {
+                if (!e || !e.isActiveAndEnabled) continue;
+                var position = e.transform.GetVector2IntPosition();
+                if ((position - origin).sqrMagnitude > 9 || foes.Contains(e.gameObject) || allies.Contains(e.gameObject) ||
+                    IsEscaped(e) || Plugin.Pacified(e) || Fighter.Read(e, "passive", false) ||
+                    !e.TryGetComponent<Damagable>(out var health) || health.HP <= 0) continue;
+                if ((position == origin || TurfCollider.CanPositionsSeeEachOtherAdvanced(origin, position)) &&
+                    Nearby(partner, e.gameObject, 6)) foes.Add(e.gameObject);
+            }
+        }
         var friends = allies.Select(g => Fighter.Create(g, false)).Where(f => f.MaxHP > 0).ToList();
         var rivals = foes.Select(g => Fighter.Create(g, true)).Where(f => f.Alive).ToList();
         if (!friends.Any(f => f.Alive) || rivals.Count == 0) { Close(); return; }
         var hero = friends.FirstOrDefault(f => f.PlayerControlled);
-        if (hero != null) hero.PreferredBow = OpeningBow;
-        OpeningBow = null;
+        if (hero != null) hero.PreferredBow = openingBow;
+        openingBow = null;
         Battle = new Battle(friends, rivals, spectator);
         pending = false; contacts.Clear();
         if (spectator)
@@ -137,7 +153,8 @@ internal sealed class CombatHost : MonoBehaviour
             // Finish independent NPC encounters using exactly the same command resolver.
             for (int i = 0; i < 100 && !Battle.Won && !Battle.Lost; i++)
             {
-                Battle.Commit(); while (Battle.Step()) { }
+                if (!Battle.Commit()) break;
+                while (Battle.Step()) { }
                 if (!Battle.Won && !Battle.Lost) Battle.EndRound();
             }
             DropFallen(); GrantVictory(); Close(); return;
@@ -146,7 +163,7 @@ internal sealed class CombatHost : MonoBehaviour
     }
     internal void Commit()
     {
-        if (Battle != null && Battle.Commit()) StartCoroutine(Resolve());
+        if (Battle != null && !finishing && !Playing && Battle.Commit()) StartCoroutine(Resolve());
     }
     internal void Escape()
     {
@@ -163,9 +180,26 @@ internal sealed class CombatHost : MonoBehaviour
     }
     private IEnumerator Resolve()
     {
+        // Unity stops a faulted coroutine without releasing the battle's input lock.
+        var steps = ResolveSteps();
+        while (true)
+        {
+            bool next;
+            try { next = steps.MoveNext(); }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogError(ex);
+                Close();
+                yield break;
+            }
+            if (!next) yield break;
+            yield return steps.Current;
+        }
+    }
+    private IEnumerator ResolveSteps()
+    {
         var battle = Battle;
         Playing = true;
-        View.Resolution();
         while (battle == Battle && battle.Step())
         {
             BattleAudio.Play(battle);
@@ -185,7 +219,7 @@ internal sealed class CombatHost : MonoBehaviour
     {
         var deaths = new List<Coroutine>();
         foreach (var f in Battle.Deaths)
-            if (f.Body && f.Health) deaths.Add(EnemyDeath.Start(f));
+            if (f.Body && f.Body.activeInHierarchy && f.Health && f.HP == 0) deaths.Add(EnemyDeath.Start(f));
         Battle.Deaths.Clear();
         return deaths.ToArray();
     }
@@ -200,7 +234,11 @@ internal sealed class CombatHost : MonoBehaviour
     {
         if (finishing) return;
         finishing = true;
-        if (escape) foreach (var f in Battle.Foes) if (f.Enemy && f.Alive) escaped.Add(f.Enemy);
+        if (escape)
+        {
+            escaped.RemoveWhere(e => !e || !e.isActiveAndEnabled);
+            foreach (var f in Battle.Foes) if (f.Enemy && f.Alive) escaped.Add(f.Enemy);
+        }
         int xp = GrantVictory();
         // A player carried through victory or escape must leave the battle conscious.
         var hero = Battle.Allies.Find(f => f.PlayerControlled);
@@ -231,11 +269,33 @@ internal sealed class CombatHost : MonoBehaviour
         foreach (var f in Battle.Allies)
             if (!f.Alive) f.SetHP(Math.Max(1, f.MaxHP / 2));
         Close();
-        var world = DungeonGenerationManager.Instance;
-        if (world.playerInInstance && DungeonExit.Instance) world.LeaveDungeonInstance(DungeonExit.Instance.exitPosition);
-        var town = new Vector2Int(12, 1);
-        if (world.currentPlayerWorldTilePosition == Vector2Int.zero) Player.Instance.Teleport(Turfs.FindNearestFreeSpot(town));
-        else world.EnterWorldTile(Vector2Int.zero, town);
-        IFollowingPlayerNPCRoutineArgument.TeleportFollowingNPCsAroundPlayer();
+        DefeatTravel.ReturnToTown();
+    }
+}
+
+[HarmonyPatch(typeof(EntityMover), nameof(EntityMover.Teleport))]
+internal static class DefeatTravel
+{
+    private static bool returning;
+    internal static void ReturnToTown()
+    {
+        returning = true;
+        try
+        {
+            var world = DungeonGenerationManager.Instance;
+            if (world.playerInInstance && DungeonExit.Instance) world.LeaveDungeonInstance(DungeonExit.Instance.exitPosition);
+            var town = new Vector2Int(12, 1);
+            if (world.currentPlayerWorldTilePosition == Vector2Int.zero) Player.Instance.Teleport(Turfs.FindNearestFreeSpot(town));
+            else world.EnterWorldTile(Vector2Int.zero, town);
+            IFollowingPlayerNPCRoutineArgument.TeleportFollowingNPCsAroundPlayer();
+        }
+        finally { returning = false; }
+    }
+    // Leaving a dungeon can also teleport followers before the destination tile has finished loading.
+    private static bool Prefix(EntityMover __instance)
+    {
+        if (!returning || !__instance.TryGetComponent<NeuralNPC>(out var npc)) return true;
+        return npc.isActiveAndEnabled && !__instance.moving &&
+            Turfs.TryGetTurfGameObjects(npc.transform.GetVector2IntPosition(), out var occupants) && occupants.Contains(npc.gameObject);
     }
 }

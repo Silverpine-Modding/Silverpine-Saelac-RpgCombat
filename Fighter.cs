@@ -14,7 +14,7 @@ internal sealed class Fighter
     internal Enemy Enemy;
     internal NeuralNPC Npc;
     internal Damagable Health;
-    internal bool Foe, PlayerControlled, Flip, Guarding, Braced, Hidden, Veil, Interrupted, RangedIntent, HeavyIntent;
+    internal bool Foe, PlayerControlled, Flip, Guarding, Braced, Hidden, AmbushReady, Veil, Interrupted, RangedIntent, HeavyIntent;
     internal int HP, MaxHP, Level, Speed, Bonus, Poison, Burn, Slow, Stun, Regen, Cracked, Exposed;
     internal Ability IntentAbility;
     internal int AttackPower, Confused, Rally;
@@ -41,6 +41,7 @@ internal sealed class Fighter
     internal Func<IEnumerable<Item>> Pack = () => Array.Empty<Item>();
     internal Func<IEnumerable<Item>> Worn = () => Array.Empty<Item>();
     internal Func<Item> Held = () => null;
+    internal Func<object> CompanionStats;
     internal Func<Item, bool> Consume = _ => false;
     internal Action<Item> Wear = _ => { };
     internal Action<int> WriteHealth;
@@ -72,9 +73,10 @@ internal sealed class Fighter
             Foe = foe,
             PlayerControlled = go == Player.Instance.gameObject
         };
-        f.Training = f.Enemy ? Scaling.Record(f.Enemy).Resources : Campaign.Current.For(f.Npc);
+        var rank = f.Enemy ? Scaling.Record(f.Enemy) : null;
+        f.Training = rank == null ? Campaign.Current.For(f.Npc) : rank.Resources ??= new Training();
         f.profession = f.Training.Job;
-        f.Level = f.Enemy ? Scaling.Level(f.Enemy) : f.Training.Level(f.Training.Active);
+        f.Level = rank != null ? Math.Max(1, rank.Level) : f.Training.Level(f.Training.Active);
         var mover = go.GetComponent<EntityMover>();
         var renderer = go.GetSpriteRendererExtended();
         var side = mover ? (foe ? mover.rightSprite : mover.leftSprite) : null;
@@ -121,7 +123,7 @@ internal sealed class Fighter
         }
         if (f.Npc) Plugin.BindCompanion?.Invoke(f);
         if (!f.Enemy) f.ApplyProfession();
-        f.RefreshGear();
+        if (!f.Enemy) f.RefreshGear();
         return f;
     }
 
@@ -161,21 +163,50 @@ internal sealed class Fighter
     internal void RefreshGear()
     {
         Weapon = Held();
-        Gear.Read(Worn());
-        var bows = Worn().Concat(Pack()).Where(i => i?.GetItemComponent<ItemComponent_RangedWeapon>() != null).Distinct().ToArray();
-        Bow = bows.Contains(PreferredBow) ? PreferredBow : bows.FirstOrDefault(i => Ammunition(i) != null) ?? bows.FirstOrDefault();
-        Wand = Worn().FirstOrDefault(i => HasName(i, "wand") || Magic(i) != null);
+        var stats = CompanionStats?.Invoke();
+        if (stats == null) Gear.Read(Worn());
+        else Gear.ReadCompanion(stats);
+        Bow = Wand = null;
+        Item firstBow = null;
+        foreach (var item in Worn())
+        {
+            if (Wand == null && Magic(item) != null) Wand = item;
+            ConsiderBow(item);
+        }
+        foreach (var item in Pack())
+        {
+            if (Bow != null && (PreferredBow == null || Bow == PreferredBow)) break;
+            ConsiderBow(item);
+        }
+        Bow ??= firstBow;
+
+        void ConsiderBow(Item item)
+        {
+            if (item == null || (Bow != null && item != PreferredBow) ||
+                !item.TryGetItemComponent<ItemComponent_RangedWeapon>(out var ranged)) return;
+            firstBow ??= item;
+            if (FindAmmunition(Pack(), ranged) != null) Bow = item;
+        }
     }
-    internal static ItemComponent Magic(Item item) => item?.GetItemComponents<ItemComponent>()
-        .FirstOrDefault(c => c.GetType().FullName == "ArcaneWands.ItemComponent_MagicWand");
-    internal bool HasShield => Worn().Any(i => HasName(i, "shield") || HasName(i, "buckler") || CustomGear.Stance(i, "Shield"));
-    internal ItemComponent_Charges Ammunition() => Ammunition(Bow);
-    private ItemComponent_Charges Ammunition(Item bow)
+    internal static readonly AccessTools.FieldRef<Item, List<ItemComponent>> Components =
+        AccessTools.FieldRefAccess<Item, List<ItemComponent>>("itemComponents");
+    internal static ItemComponent Magic(Item item)
     {
-        var ranged = bow?.GetItemComponent<ItemComponent_RangedWeapon>();
+        if (item == null) return null;
+        foreach (var component in Components(item))
+            if (component?.GetType().FullName == "ArcaneWands.ItemComponent_MagicWand") return component;
+        return null;
+    }
+    internal bool HasShield => Worn().Any(i => HasName(i, "shield") || HasName(i, "buckler") || CustomGear.Stance(i, "Shield"));
+    internal ItemComponent_Charges Ammunition() => FindAmmunition(Pack(), Bow?.GetItemComponent<ItemComponent_RangedWeapon>());
+    internal static ItemComponent_Charges FindAmmunition(IEnumerable<Item> pack, ItemComponent_RangedWeapon ranged)
+    {
         if (ranged == null) return null;
         var name = Read<string>(ranged, "ammunitionItemName", null);
-        return Pack().Where(i => i?.name == name).Select(i => i.GetItemComponent<ItemComponent_Charges>()).FirstOrDefault(c => c?.HasCharge() == true);
+        if (string.IsNullOrEmpty(name)) return null;
+        foreach (var item in pack)
+            if (item?.name == name && item.TryGetItemComponent<ItemComponent_Charges>(out var charges) && charges.HasCharge()) return charges;
+        return null;
     }
     private static readonly Dictionary<(Type, string), FieldInfo> fields = new();
     internal static T Read<T>(object obj, string field, T fallback)
@@ -243,7 +274,7 @@ internal static class PartyAdapter
     private static bool Request(NeuralNPC npc, Enemy e, bool enemyInitiated)
     {
         if (enemyInitiated) return CombatHost.Contact(e.gameObject, npc.gameObject);
-        if (Plugin.Recruited(npc) && !Campaign.Current.ActiveCompanions().Contains(npc)) return true;
+        if (Plugin.Recruited(npc) && (Campaign.Current.For(npc).Reserve || !Campaign.Current.ActiveCompanions().Contains(npc))) return true;
         return CombatHost.Contact(npc.gameObject, e.gameObject);
     }
     private static void BeforeMeal(CompanionParty.Companion __0, out int __state) => __state = __0.Sanity;
@@ -276,7 +307,12 @@ internal static class PartyAdapter
         f.Consume = item => CompanionParty.CompanionBattleApi.Consume(p, item);
         f.Wear = item => CompanionParty.CompanionBattleApi.Wear(p, item);
         f.Armor = type => CompanionParty.CompanionBattleApi.Armor(p, type);
-        f.Bonus = CompanionParty.CompanionBattleApi.AttackBonus(p);
+        f.CompanionStats = () =>
+        {
+            // Ask the public API to refresh the cached equipment, learned skill and racial bonuses.
+            f.Bonus = CompanionParty.CompanionBattleApi.AttackBonus(p);
+            return Fighter.Read<object>(p, "CachedStats", null);
+        };
         f.DrainSanity = amount => p.Sanity = Math.Max(0, p.Sanity - amount);
         f.Energy = () => p.Energy; f.EnergyLimit = () => EnergyCapacity(p);
         f.WriteEnergy = value => p.Energy = value;

@@ -57,7 +57,7 @@ internal static class Techniques
     internal static int Priority(Move m) => m switch
     {
         Move.Guard or Move.StandWatch or Move.Cover or Move.Snare or Move.Brace or Move.Stalk or Move.SteamVeil or Move.Provoke => 300,
-        Move.Delivery or Move.Tempo or Move.ColdShock => 200,
+        Move.Delivery or Move.Tempo or Move.ColdShock or Move.FaultLine or Move.ReelIn => 200,
         _ => ArtSkill.ByMove.TryGetValue(m, out var art) ? art.Priority : 0
     };
 }
@@ -105,7 +105,10 @@ internal sealed class Profession
         new("Hedge Mage", Move.Kindle, "Deal fire damage to one foe.", new(48, 3.8f, 3.35f, 0.07f, 1f)),
         new("Minstrel", Move.Tempo, "Bring an ally's queued action forward.", new(54, 4.4f, 1.95f, 0.12f, 1.4f))
     };
-    internal static Profession Find(string name) => All.FirstOrDefault(p => p.Name == name) ?? All[0];
+    private static readonly Dictionary<string, Profession> ByName = All.ToDictionary(p => p.Name, StringComparer.Ordinal);
+    private static readonly Dictionary<NPCName, Profession> Residents = All.Where(p => p.Resident != NPCName.None).ToDictionary(p => p.Resident);
+    internal static Profession Find(string name) => name != null && ByName.TryGetValue(name, out var job) ? job : All[0];
+    internal static Profession ForResident(NPCName name) => Residents.TryGetValue(name, out var job) ? job : null;
     internal IEnumerable<(int level, Move move, string description)> Progression()
     {
         yield return (1, Skill, Description);
@@ -192,7 +195,7 @@ internal sealed class Campaign
     {
         string key = Key(npc);
         if (!People.TryGetValue(key, out var t)) People[key] = t = new Training();
-        var fixedJob = npc && !npc.GetComponent<CustomNPCHandler>() ? Profession.All.FirstOrDefault(p => p.Resident == npc.npcName) : null;
+        var fixedJob = npc && key.StartsWith("native:", StringComparison.Ordinal) ? Profession.ForResident(npc.npcName) : null;
         t.Active = fixedJob?.Name ?? Profession.Find(t.Active).Name;
         return t;
     }
@@ -223,6 +226,9 @@ internal sealed class Campaign
     {
         var data = JsonConvert.DeserializeObject<Campaign>(json);
         if (data?.People == null || data.People.Values.Any(t => t?.XP == null)) throw new FormatException("Invalid RPG combat save data.");
+        data.DungeonRooms ??= new();
+        data.SpawnLevels ??= new();
+        Scaling.ClearMap();
         Current = data;
         if (Enemy.allEnemies != null)
             foreach (var enemy in Enemy.allEnemies.Where(e => e && e.isActiveAndEnabled)) Scaling.RestoreEnemy(enemy);

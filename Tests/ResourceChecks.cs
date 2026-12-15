@@ -42,6 +42,9 @@ public sealed partial class Checks
         Check(!battle.Set(new(caster, Move.Stalk, caster)), "a hybrid skill also needs sufficient mana");
         caster.ChangeMana(1); battle.Set(new(caster, Move.Stalk, caster)); battle.Commit(); battle.Step();
         Check(caster.Hidden && caster.Mana == 0 && caster.Stamina == 0, "a hybrid skill can spend the last point of both pools");
+        int before = second.HP, casterHP = caster.HP;
+        Check(battle.Step() && second.HP < before && caster.HP == casterHP && caster.Hidden && !caster.AmbushReady,
+            "Stalk ambushes a direct attacker while protecting a solo caster");
         battle.EndRound();
         Check(battle.Ready(caster, battle.Automatic(caster).Move), "automatic orders select an affordable move");
         battle.Set(new(caster, Move.Guard, caster)); battle.Commit(); battle.Step();
@@ -51,6 +54,45 @@ public sealed partial class Checks
         var ration = Ration(); caster.Pack = () => new[] { ration };
         Check(battle.Set(new(caster, Move.BreakBread, caster, ration)) && battle.Commit() && battle.Step() && caster.Stamina == 10,
             "a missing meal leaves the baker's stamina untouched");
+        var partner = Dummy(body);
+        var enemy = Dummy(body, true);
+        var volley = new Battle(new() { caster, partner }, new() { enemy }, false);
+        enemy.EnemyAction = EnemyAction.Whiteout; enemy.Intent = partner;
+        volley.Commit(true); partner.SetHP(0);
+        Check(volley.Step() && caster.HP < casterHP && partner.HP == 0,
+            "a group attack still hits surviving targets when the original target goes down");
+        var surprise = Dummy(body, true);
+        var extra = Dummy(body, true);
+        var stalker = Dummy(body); stalker.Training.Active = "Forest Spirit";
+        var hide = new Battle(new() { stalker }, new() { surprise, extra }, false);
+        hide.Set(new(stalker, Move.Stalk, stalker)); hide.Commit();
+        while (hide.Step()) { }
+        Check(stalker.HP == 400 && (surprise.HP < 400) != (extra.HP < 400),
+            "Stalk protects for the entire round but ambushes only once");
+        var unarmed = Dummy(body); unarmed.Speed = 500;
+        int wear = 0; unarmed.Wear = _ => wear++;
+        unarmed.Held = () => ration; unarmed.Worn = () => new[] { ration };
+        ration.name = "Wand-shaped pastry";
+        var punch = new Battle(new() { unarmed }, new() { extra }, false);
+        punch.Set(new(unarmed, Move.Attack, extra)); punch.Commit(); punch.Step();
+        Check(unarmed.Wand == null && wear == 0 && extra.HP < 400, "unarmed attacks leave unrelated held items intact and names alone do not unlock Cast");
+        var minstrel = Dummy(body); minstrel.Training.Active = "Minstrel";
+        var slow = Dummy(body); slow.Speed = 1;
+        var fast = Dummy(body, true); fast.Speed = 30;
+        var queue = new Battle(new() { minstrel, slow }, new() { fast }, false);
+        queue.Set(new(minstrel, Move.Tempo, slow)); queue.Set(new(slow, Move.Attack, fast));
+        Check(queue.Commit() && !queue.Commit() && queue.Step() && queue.Acting == minstrel &&
+            queue.Step() && queue.Acting == slow && queue.Step() && queue.Acting == fast && !queue.Step(),
+            "Tempo moves an order ahead of a faster enemy and each order executes once");
+        var fisher = Dummy(body); fisher.Training.Active = "Fisher";
+        var shot = new Battle(new() { fisher }, new() { fast }, false);
+        fast.RangedIntent = true;
+        shot.Set(new(fisher, Move.ReelIn, fast)); shot.Commit(); shot.Step(); shot.Step();
+        Check(fisher.HP == 400 && fast.Interrupted && shot.Cue == null, "Reel In interrupts a faster ranged attacker before its shot");
+        fast.Poison = fast.Exposed = fast.Cracked = 1;
+        int beforePoison = fast.HP;
+        shot.EndRound();
+        Check(beforePoison - fast.HP == 3 && fast.Exposed == 1, "poison leaves a marked weakness available for the next attack");
         UnityEngine.Object.Destroy(body);
     }
 

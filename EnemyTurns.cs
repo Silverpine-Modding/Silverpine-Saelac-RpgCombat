@@ -37,7 +37,8 @@ internal sealed partial class Battle
         Ability_ApplyStatusEffect => EnemyAction.Venom,
         Ability_SpawnStunBubbles => Fighter.Read(ability, "stunBubblePrefabName", "").Contains("toxic") ? EnemyAction.ToxicBubbles : EnemyAction.Bubbles,
         Ability_Projectile => EnemyAction.Projectile, Ability_BasicAttack => EnemyAction.Strike,
-        _ => ability != null && ability.range > 2 ? EnemyAction.Projectile : EnemyAction.Strike
+        _ => ability != null && (ability.range > 2 ||
+            ability.GetType().FullName == "SilverpineMods.CustomEnemyLoader.CustomEnemyProjectileAbility") ? EnemyAction.Projectile : EnemyAction.Strike
     };
     internal static string ActionName(EnemyAction action, Ability style) => action switch
     {
@@ -57,34 +58,55 @@ internal sealed partial class Battle
     internal static string IntentText(Fighter a) => a.IntentName + (Support(a.EnemyAction) ? "" :
         Area(a.EnemyAction) ? " → All" : a.EnemyAction == EnemyAction.Shockwave ? (a.Intent.Training.BackRow ? " → Back row" : " → Front row") : " → " + a.Intent.Name);
 
+    private Ability ChooseAbility(Fighter actor)
+    {
+        var abilities = Fighter.Read<List<Ability>>(actor.Enemy, "abilities", null);
+        if (abilities == null) return null;
+        Ability basic = null, special = null;
+        int basicUses = int.MaxValue, specialUses = int.MaxValue;
+        foreach (var ability in abilities)
+        {
+            if (ability == null) continue;
+            actor.AbilityUses.TryGetValue(ability, out int used);
+            if (ability is Ability_BasicAttack)
+            {
+                if (used < basicUses) { basic = ability; basicUses = used; }
+            }
+            else if (used < specialUses && (!actor.AbilityReady.TryGetValue(ability, out int ready) || ready <= Round)
+                && SkillCost.For(Translate(ability)).Affordable(actor))
+            {
+                if (used == 0) return ability;
+                special = ability; specialUses = used;
+            }
+        }
+        return special ?? basic;
+    }
     private void PlanEnemy(Fighter actor)
     {
-        var targets = (actor.Foe ? Allies : Foes).Where(f => f.Alive).ToList();
-        if (targets.Count == 0) return;
-        var abilities = Fighter.Read<List<Ability>>(actor.Enemy, "abilities", null);
-        var family = Scaling.Family(actor.Enemy);
-        var style = abilities?.Where(b => b is Ability_BasicAttack).OrderBy(b => actor.AbilityUses.TryGetValue(b, out int used) ? used : 0).FirstOrDefault();
-        EnemyAction action = EnemyAction.Strike;
+        var targets = actor.Foe ? Allies : Foes;
+        int live = 0, front = 0;
+        foreach (var target in targets)
+            if (target.Alive) { live++; if (!target.Training.BackRow) front++; }
+        if (live == 0) return;
+        Ability style = null;
+        EnemyAction action = Round % 3 == 0 ? Signature(Scaling.Family(actor.Enemy)) : EnemyAction.Strike;
         if (actor.PedestalOwner != null) action = EnemyAction.PedestalPulse;
-        else if (Round % 3 == 0 && SkillCost.For(Signature(family)).Affordable(actor)) { style = null; action = Signature(family); }
-        else
+        else if (Round % 3 != 0 || !SkillCost.For(action).Affordable(actor))
         {
-            // Prefer an unused native special, then the least-used one whose RPG cooldown has elapsed.
-            var special = abilities?.Where(b => b != null && b is not Ability_BasicAttack && SkillCost.For(Translate(b)).Affordable(actor) &&
-                (!actor.AbilityReady.TryGetValue(b, out int ready) || ready <= Round))
-                .OrderBy(b => actor.AbilityUses.TryGetValue(b, out int used) ? used : 0).FirstOrDefault();
-            if (special != null) style = special;
+            style = ChooseAbility(actor);
             action = Translate(style);
         }
         actor.IntentAbility = style;
         actor.EnemyAction = action;
         actor.HeavyIntent = Round % 3 == 0 && action != EnemyAction.Strike && !Support(action) || action is EnemyAction.IceEruption or EnemyAction.Shockwave;
-        actor.RangedIntent = Area(action) || style?.range > 2 || action is EnemyAction.PedestalPulse or EnemyAction.Dive
+        actor.RangedIntent = Area(action) || style?.range > 2 || action is EnemyAction.PedestalPulse or EnemyAction.Dive or EnemyAction.Projectile
             or EnemyAction.Web or EnemyAction.Afterglow or EnemyAction.FrostFlurry or EnemyAction.Leap;
         actor.IntentName = ActionName(action, style);
-        var front = targets.Where(f => !f.Training.BackRow).ToList();
-        var available = !actor.RangedIntent && front.Count > 0 ? front : targets;
-        actor.Intent = Support(action) ? actor : available[Random.Range(0, available.Count)];
+        if (Support(action)) { actor.Intent = actor; return; }
+        bool frontOnly = !actor.RangedIntent && front > 0;
+        int index = Random.Range(0, frontOnly ? front : live);
+        foreach (var target in targets)
+            if (target.Alive && (!frontOnly || !target.Training.BackRow) && index-- == 0) { actor.Intent = target; break; }
     }
     private void EnemyAttack(Fighter a, Fighter target)
     {
@@ -116,11 +138,22 @@ internal sealed partial class Battle
             Message += " " + wounded.Name + " recovers and gains strength."; return;
         }
         if (action == EnemyAction.IronBulwark) { a.Guarding = a.Braced = true; a.Regen = 2; Message += " It braces and begins repairing."; return; }
-        var sentry = opponents.FirstOrDefault(x => x.Alive && x.Hidden);
-        if (sentry != null && sentry != target) { sentry.Hidden = false; Hit(a, sentry.Strike(null), source: sentry); if (!a.Alive) return; }
-        var victims = Area(action) ? opponents.Where(f => f.Alive).ToArray() : action == EnemyAction.Shockwave ?
-            opponents.Where(f => f.Alive && f.Training.BackRow == target.Training.BackRow).ToArray() : new[] { target };
-        foreach (var victim in victims) { if (!a.Alive) break; ResolveEnemyHit(a, victim); }
+        foreach (var sentry in opponents)
+        {
+            if (!sentry.AmbushReady || !sentry.Alive) continue;
+            sentry.AmbushReady = false;
+            Hit(a, sentry.Strike(null), source: sentry);
+            Message += " " + sentry.Name + " ambushes " + a.Name + ".";
+            if (!a.Alive) return;
+            break;
+        }
+        if (!Area(action) && action != EnemyAction.Shockwave) { ResolveEnemyHit(a, target); return; }
+        foreach (var victim in opponents)
+        {
+            if (!a.Alive) break;
+            if (victim.Alive && (action != EnemyAction.Shockwave || victim.Training.BackRow == target.Training.BackRow))
+                ResolveEnemyHit(a, victim);
+        }
     }
     private void RaisePedestal(Fighter avatar, List<Fighter> side)
     {
@@ -138,15 +171,28 @@ internal sealed partial class Battle
             }
         }
         if (avatar.RitualCalls >= 2 || Enemy.allEnemies == null) return;
-        var answer = Enemy.allEnemies.Where(e => e && e.isActiveAndEnabled && !Plugin.Pacified(e) &&
-            !Fighter.Read(e, "passive", false) && e.GetComponent<Damagable>()?.HP > 0 &&
-            !Allies.Concat(Foes).Any(f => f.Body == e.gameObject) && Vector2.Distance(avatar.Body.transform.position, e.transform.position) <= 12 &&
-            TurfCollider.CanPositionsSeeEachOtherAdvanced(avatar.Body.transform.GetVector2IntPosition(), e.transform.GetVector2IntPosition()))
-            .OrderBy(e => (e.transform.position - avatar.Body.transform.position).sqrMagnitude).FirstOrDefault();
+        Enemy answer = null;
+        float nearest = 12 * 12;
+        Vector2 origin = avatar.Body.transform.position;
+        foreach (var e in Enemy.allEnemies)
+        {
+            if (!e || !e.isActiveAndEnabled) continue;
+            float distance = ((Vector2)e.transform.position - origin).sqrMagnitude;
+            if (distance > nearest || (answer && distance == nearest) || Plugin.Pacified(e) ||
+                Fighter.Read(e, "passive", false) || !e.TryGetComponent<Damagable>(out var health) || health.HP <= 0 ||
+                InBattle(Allies, e.gameObject) || InBattle(Foes, e.gameObject)) continue;
+            if (!TurfCollider.CanPositionsSeeEachOtherAdvanced(avatar.Body.transform.GetVector2IntPosition(), e.transform.GetVector2IntPosition())) continue;
+            nearest = distance; answer = e;
+        }
         if (!answer) return;
         var reinforcement = Fighter.Create(answer.gameObject, avatar.Foe);
         side.Add(reinforcement); avatar.RitualCalls++;
         Message += " " + reinforcement.Name + " answers the call.";
+    }
+    private static bool InBattle(List<Fighter> side, GameObject body)
+    {
+        foreach (var f in side) if (f.Body == body) return true;
+        return false;
     }
     private void ResolveEnemyHit(Fighter a, Fighter t)
     {
@@ -172,7 +218,8 @@ internal sealed partial class Battle
         {
             case EnemyAction.Ritual: return;
             case EnemyAction.PedestalPulse: case EnemyAction.MindRend:
-                int loss = action == EnemyAction.PedestalPulse ? 1 : Random.Range(5, 16);
+                int loss = action == EnemyAction.PedestalPulse ? 1 : style is Ability_HarmSanity
+                    ? Math.Max(0, Random.Range(style.minPower, Math.Max(style.minPower, style.maxPower) + 1)) : Random.Range(5, 16);
                 if (t.Guarding) loss /= 2;
                 if (t.DrainSanity != null) { t.DrainSanity(loss); Message += " " + t.Name + " loses " + loss + " sanity."; }
                 else { t.ChangeStamina(-loss); t.Confused = 2; Message += " " + t.Name + " is disoriented."; }

@@ -42,8 +42,8 @@ internal static class RestRecovery
     {
         var p = Player.Instance;
         if (p.damagable.HP > 0 && p.damagable.HP < p.damagable.MaxHP) p.damagable.HP++;
-        p.rest.ChangeQuiet(1);
-        p.energy.ChangeQuiet(2);
+        if (p.rest.Value < p.rest.max) p.rest.ChangeQuiet(1);
+        if (p.energy.Value < p.energy.max) p.energy.ChangeQuiet(2);
         if (p.sanity.Value < p.sanity.max) p.sanity.ChangeQuiet(1);
         else Campaign.Current.For(null).RecoverMana(1);
     }
@@ -60,10 +60,10 @@ internal static class SleepingResident
 {
     private static void Postfix(NeuralNPC __instance)
     {
-        if (!RestRecovery.Pulse || !__instance.isActiveAndEnabled) return;
+        if ((!__instance.sleeping && Plugin.RestCompanion == null) || !RestRecovery.Pulse || !__instance.isActiveAndEnabled) return;
         var player = Player.Instance;
-        if (!__instance.sleeping && !(player && player.statusEffectsTarget.HasStatusEffectOfType<StatusEffect_Sleeping>() &&
-            Vector2.Distance(player.transform.position, __instance.transform.position) <= 7 && Plugin.Recruited(__instance))) return;
+        if (!__instance.sleeping && !(player && (player.transform.position - __instance.transform.position).sqrMagnitude <= 49 &&
+            player.statusEffectsTarget.HasStatusEffectOfType<StatusEffect_Sleeping>() && Plugin.Recruited(__instance))) return;
         var t = Campaign.Current.For(__instance);
         if (Plugin.RestCompanion?.Invoke(__instance) != true)
         {

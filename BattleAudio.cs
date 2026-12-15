@@ -16,7 +16,7 @@ internal static class BattleAudio
         Mind = "sound_combat_attack_whispers", Rock = "sound_interaction_rockcrumble", Potion = "sound_misc_potion";
     internal static void Install()
     {
-        if (!Chainloader.PluginInfos.TryGetValue("renegadex.silverpine.customenemyloader", out var info)) return;
+        if (!Chainloader.PluginInfos.TryGetValue("renegadex.silverpine.customenemyloader", out var info) || !info.Instance) return;
         var audio = info.Instance.GetType().Assembly.GetType("SilverpineMods.CustomEnemyLoader.CustomEnemyAudio");
         var find = audio?.GetMethod("TryGet", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
         if (find != null) enemyClip = (FindClip)find.CreateDelegate(typeof(FindClip));
@@ -49,9 +49,10 @@ internal static class BattleAudio
     private static AudioClip Resolve(string key)
     {
         if (string.IsNullOrWhiteSpace(key)) return null;
-        if (ModAudio.TryGetClip(key, out var clip)) return clip;
+        if (ModAudio.TryGetClip(key, out var clip) && clip) return clip;
         if (enemyClip != null && enemyClip(key, out clip) && clip) return clip;
-        if (!native.TryGetValue(key, out clip)) native[key] = clip = Resources.Load<AudioClip>("SFX/" + key);
+        if (!native.TryGetValue(key, out clip) || (!ReferenceEquals(clip, null) && !clip))
+            native[key] = clip = Resources.Load<AudioClip>("SFX/" + key);
         return clip;
     }
     internal static AudioSource Play(Battle battle)

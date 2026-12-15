@@ -12,7 +12,7 @@ internal sealed class BattleArt
     private readonly List<Texture2D> textures = new();
     internal Sprite Get(Sprite source)
     {
-        if (!source) return null;
+        if (!source || !source.texture) return null;
         if (trimmed.TryGetValue(source, out var cached)) return cached;
         Sprite result = source;
         if (!source.packed || source.packingMode == SpritePackingMode.Rectangle && source.packingRotation == SpritePackingRotation.None)
@@ -30,17 +30,21 @@ internal sealed class BattleArt
                 var texture = new Texture2D(w, h, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp };
                 textures.Add(texture);
                 texture.ReadPixels(new Rect(0, 0, w, h), 0, 0);
-                var pixels = texture.GetPixels32();
+                var pixels = texture.GetRawTextureData<Color32>();
                 int left = w, right = -1, bottom = h, top = -1;
                 for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
                 {
                     if (pixels[y * w + x].a < 20) continue;
                     left = Math.Min(x, left); right = Math.Max(x, right); bottom = Math.Min(y, bottom); top = Math.Max(y, top);
                 }
-                texture.Apply(false, true);
                 if (right >= left && top >= bottom)
+                {
+                    texture.Apply(false, true);
                     result = Sprite.Create(texture, new Rect(left, bottom, right - left + 1, top - bottom + 1), new Vector2(.5f, 0), 32, 0, SpriteMeshType.FullRect);
+                }
+                else { textures.RemoveAt(textures.Count - 1); Object.Destroy(texture); }
             }
+            catch (UnityException ex) { Plugin.Log.LogWarning("Using the original battle sprite for " + source.name + ". " + ex.Message); }
             finally { RenderTexture.active = previous; RenderTexture.ReleaseTemporary(rt); }
         }
         trimmed[source] = result; return result;

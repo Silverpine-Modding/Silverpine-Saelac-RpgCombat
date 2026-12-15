@@ -8,7 +8,7 @@ internal readonly struct SkillCost
     internal SkillCost(int stamina, int mana) { SP = stamina; MP = mana; }
 
     internal string Label => SP == 0 ? (MP == 0 ? "" : MP + " MP") : SP + " SP" + (MP == 0 ? "" : " + " + MP + " MP");
-    internal bool Affordable(Fighter f) => f.Stamina >= SP && f.Mana >= MP;
+    internal bool Affordable(Fighter f) => (SP == 0 || f.Stamina >= SP) && (MP == 0 || f.Mana >= MP);
     internal void Pay(Fighter f)
     {
         if (SP > 0) f.ChangeStamina(-SP);

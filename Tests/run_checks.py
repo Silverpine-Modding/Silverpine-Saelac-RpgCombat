@@ -14,6 +14,10 @@ from run_smoke import copy_tree
 
 
 def main():
+    modes = ("solo", "loader", "party")
+    selected = os.environ.get("RPG_COMBAT_TEST_MODE")
+    if selected and selected not in modes:
+        raise ValueError("RPG_COMBAT_TEST_MODE must be solo, loader or party")
     isolation = PROJECT.parent / "QuitToMainMenu/Tests/Isolation"
     for proj in (isolation / "Isolation.csproj", PROJECT / "Tests/Checks.csproj"):
         subprocess.run(["dotnet", "build", str(proj), "-c", "Release", "--nologo", "-m:1",
@@ -48,8 +52,8 @@ def main():
                  "value": 15, "category": "Weapon", "rpgCombat": {"stance": "Spear", "attackSound": "sound_combat_attack_bigpunch"},
                  "componentOverrides": {"meleeWeapon": {"minimumDamage": 20, "maximumDamage": 20, "energyCost": 3,
                                                          "criticalChance": 0, "parryChance": 0}}}
-        for mode in ("solo", "loader", "party"):
-            if mode == "loader":
+        for mode in ((selected,) if selected else modes):
+            if mode != "solo":
                 shutil.copy2(ROOT / "BepInEx/plugins/CustomItemLoader/CustomItemLoader.dll", plugins)
             if mode == "party":
                 shutil.copy2(ROOT / "BepInEx/plugins/AttributeExpansion/AttributeExpansion.dll", plugins)
@@ -68,14 +72,19 @@ def main():
             result.unlink(missing_ok=True)
             args = [str(game / "Silverpine.exe"), "-batchmode", "-screen-width", "1280", "-screen-height", "720",
                     "-screen-fullscreen", "0", "-logfile", str(game / "unity.log")]
-            proc = subprocess.run(args, cwd=game, timeout=110, creationflags=subprocess.CREATE_NO_WINDOW)
+            proc = subprocess.run(args, cwd=game, timeout=240, creationflags=subprocess.CREATE_NO_WINDOW)
+            log_text = (game / "unity.log").read_text(encoding="utf-8-sig", errors="replace")
             report = result.read_text(encoding="utf-8-sig") if result.exists() else ""
+            for message in ("Failed to unregister", "No such key in VersionSafeStorage: silverpine.rpgcombat",
+                            "Type ArcaneWands.ItemComponent_MagicWand no longer exists"):
+                if message in log_text:
+                    raise RuntimeError(mode + " logged " + next(line for line in log_text.splitlines() if message in line) + "\n" + report[-1200:])
             if proc.returncode or not report.strip().endswith("PASS"):
                 log = game / "BepInEx/LogOutput.log"
                 print(log.read_text(encoding="utf-8-sig", errors="replace")[-8000:] if log.exists() else "")
                 print((game / "unity.log").read_text(encoding="utf-8-sig", errors="replace")[-7500:])
                 raise RuntimeError(mode + "\n" + report)
-            print(mode + ": " + report, flush=True)
+            print(f"{mode}: {len(report.splitlines()) - 2} checks\n{report}", flush=True)
 
 
 if __name__ == "__main__":

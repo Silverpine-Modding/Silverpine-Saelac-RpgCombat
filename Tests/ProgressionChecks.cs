@@ -37,6 +37,7 @@ public sealed partial class Checks
     private static IEnumerator GearChecks(Player player)
     {
         Check(CustomGear.LoaderReady == loader && CustomGear.ExpansionReady == party, "optional item integrations match this installation");
+        if (party) WandChecks();
         var body = new GameObject("Equipment rehearsal");
         var enemy = Dummy(body, true); var actor = Dummy(body);
         var sword = ItemLibrary.GetItemByName("Iron Sword", true);
@@ -96,6 +97,32 @@ public sealed partial class Checks
         player.damagable.HP = player.damagable.MaxHP; player.energy.Value = beforeEnergy;
         UnityEngine.Object.Destroy(body);
     }
+    private static void WandChecks()
+    {
+        var original = ItemLibrary.Items.FirstOrDefault(i => Fighter.Magic(i) != null);
+        Check(original != null, "Arcane Wands registered a real wand");
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        original.Serialize(writer);
+        stream.Position = 0;
+        using var reader = new BinaryReader(stream);
+        var restored = new Item();
+        restored.Deserialize(reader);
+        var magic = Fighter.Magic(restored);
+        Check(magic != null && magic.item == restored &&
+            Fighter.Components(original).Select(c => c.GetType()).SequenceEqual(Fighter.Components(restored).Select(c => c.GetType())) &&
+            Fighter.Read(magic, "minDamage", -1) == Fighter.Read(Fighter.Magic(original), "minDamage", -2),
+            "wand spell, power and remaining item components survive native serialization");
+        var body = new GameObject("Wand rehearsal");
+        var mage = Dummy(body); mage.Speed = 1000;
+        mage.Worn = () => new[] { restored };
+        var foe = Dummy(body, true);
+        var battle = new Battle(new() { mage }, new() { foe }, false);
+        int mp = mage.Mana;
+        Check(battle.Set(new(mage, Move.Cast, foe)) && battle.Commit() && battle.Step() && foe.HP < 400 && mage.Mana == mp - 5,
+            "a restored wand can cast in RPG combat");
+        UnityEngine.Object.Destroy(body);
+    }
     private static void ProgressionChecks()
     {
         var body = new GameObject("Profession rehearsal");
@@ -145,6 +172,48 @@ public sealed partial class Checks
     {
         using var reader = new BinaryReader(new MemoryStream(record)); e.Deserialize(reader);
     }
+    private static void ContactChecks(Player player, Enemy enemy)
+    {
+        var abilities = AccessTools.Field(typeof(Enemy), "abilities");
+        var original = abilities.GetValue(enemy);
+        var attack = new Ability_BasicAttack(2, 2, 3, "", DamageType.Normal);
+        attack.SetOwner(enemy.gameObject);
+        abilities.SetValue(enemy, new List<Ability> { attack });
+        var turn = AccessTools.Method(typeof(Enemy), "OnPreProcessTurn");
+        int hp = player.damagable.HP;
+        try
+        {
+            turn.Invoke(enemy, null); turn.Invoke(enemy, null);
+            Check(!CombatHost.Busy, "an enemy on cooldown cannot start combat early");
+            turn.Invoke(enemy, null);
+            Check(CombatHost.Busy && player.damagable.HP == hp && !attack.IsOffCooldown(),
+                "a ready native attack starts combat without dealing world damage and resets its cooldown");
+        }
+        finally
+        {
+            abilities.SetValue(enemy, original);
+            CombatHost.Instance?.Close();
+        }
+    }
+    private static void LegacyRankChecks(Enemy enemy)
+    {
+        var load = AccessTools.Method(typeof(NativeEnemyRank), "Load");
+        void Read(VersionSafeStorage data) => load.Invoke(null, new object[] { data, enemy });
+        Read(new VersionSafeStorage());
+        var shortData = new VersionSafeStorage();
+        using var shortWriter = shortData.CreateBinaryWriter();
+        shortWriter.Write(7); shortData.AddToStorage(Plugin.Id + ".rank", shortWriter);
+        Read(shortData);
+        var oldData = new VersionSafeStorage();
+        using var writer = oldData.CreateBinaryWriter();
+        writer.Write(111); writer.Write(8); writer.Write(-1); writer.Write(0);
+        oldData.AddToStorage(Plugin.Id + ".rank", writer);
+        Read(oldData);
+        var f = Fighter.Create(enemy.gameObject, true);
+        Check(f.Level == 8 && Scaling.Record(enemy).Seed == 111 && f.Mana == f.MaxMana && f.Stamina == 100,
+            "missing and truncated ranks load safely and four-field saves retain their roll with full resources");
+        Scaling.Forget(enemy);
+    }
     private static IEnumerator EnemyChecks(Player player)
     {
         var rat = EnemyAt(player, 100);
@@ -153,6 +222,8 @@ public sealed partial class Checks
             player.transform.position, Quaternion.identity).GetComponent<Enemy>();
         yield return null;
         Check(Scaling.Level(avatar) == 25 && Scaling.Wilderness(new Vector2Int(90, 0), 0) == 25, "Avatar level 25 and wilderness ceiling");
+        ContactChecks(player, avatar);
+        LegacyRankChecks(second);
         var firstRoll = Fighter.Create(rat.gameObject, true);
         firstRoll.SetHP(firstRoll.MaxHP / 2);
         firstRoll.ChangeMana(-4); firstRoll.ChangeStamina(-12);

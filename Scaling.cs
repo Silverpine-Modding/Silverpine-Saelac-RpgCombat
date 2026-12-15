@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
 using UnityEngine;
@@ -10,7 +9,7 @@ namespace SilverpineRpgCombat;
 internal sealed class EnemyRank
 {
     internal bool FromNative;
-    internal readonly Training Resources = new();
+    internal Training Resources;
     public int Seed, Level, NativeHP = -1, BattleHP;
 }
 
@@ -22,14 +21,18 @@ internal static class Scaling
     private static Dictionary<Vector2Int, int> depths;
     private static int farthest;
 
-    internal static void Reset() { ranks = new(); cachedTile = null; depths = null; }
+    internal static void Reset() { ranks = new(); ClearMap(); }
+    internal static void ClearMap() { cachedTile = null; depths = null; }
     internal static int Wilderness(Vector2Int tile, int variant) =>
         Math.Min(Training.MaxLevel, Math.Max(1, (Math.Abs(tile.x) + Math.Abs(tile.y)) * 2 - 1) + (variant & 1));
     internal static void Rooms(DungeonTileGenerator generator, HashSet<Vector2Int> rooms)
     {
-        if (generator.worldTile == null) return;
-        Campaign.Current.DungeonRooms[generator.worldTile.name] = rooms.SelectMany(p => new[] { p.x, p.y }).ToArray();
-        cachedTile = null;
+        if (generator.worldTile == null || rooms == null) return;
+        var coordinates = new int[rooms.Count * 2];
+        int index = 0;
+        foreach (var room in rooms) { coordinates[index++] = room.x; coordinates[index++] = room.y; }
+        Campaign.Current.DungeonRooms[generator.worldTile.name] = coordinates;
+        ClearMap();
     }
     private static Vector2Int Room(WorldTile tile, Vector2Int position)
     {
@@ -39,7 +42,7 @@ internal static class Scaling
     private static void MapDepths(WorldTile tile, Vector2Int entrance)
     {
         var rooms = new HashSet<Vector2Int>();
-        if (Campaign.Current.DungeonRooms.TryGetValue(tile.name, out var raw))
+        if (Campaign.Current.DungeonRooms.TryGetValue(tile.name, out var raw) && raw != null && raw.Length >= 2)
         {
             for (int i = 1; i < raw.Length; i += 2) rooms.Add(new Vector2Int(raw[i - 1], raw[i]));
         }
@@ -96,8 +99,9 @@ internal static class Scaling
         bool armored = family is AbilitySet.Golem_Iron or AbilitySet.Golem_Rock or AbilitySet.Sentinel;
         bool swift = family is AbilitySet.GiantBat or AbilitySet.Firefly or AbilitySet.GiantRat or AbilitySet.Serpent_Ice;
         int startingHP = Mathf.Clamp(Mathf.RoundToInt(18 + 2.3f * Mathf.Sqrt(Math.Max(1, nativeHP))), 22, 74);
-        if (IsAvatar(enemy)) startingHP += 70;
-        int baseHP = startingHP + (armored ? 8 : swift ? -4 : 0) + (level - 1) * (armored || IsAvatar(enemy) ? 7 : swift ? 4 : 5);
+        bool avatar = IsAvatar(enemy);
+        if (avatar) startingHP += 70;
+        int baseHP = startingHP + (armored ? 8 : swift ? -4 : 0) + (level - 1) * (armored || avatar ? 7 : swift ? 4 : 5);
         int hp = Math.Max(1, Mathf.RoundToInt(baseHP * rng.Next(90, 111) / 100f));
         int power = 6 + 2 * level + (armored ? 2 : 0);
         int attack = Math.Max(1, Mathf.RoundToInt(power * rng.Next(88, 113) / 100f));

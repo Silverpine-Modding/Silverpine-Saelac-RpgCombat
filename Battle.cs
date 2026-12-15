@@ -26,9 +26,10 @@ internal sealed partial class Battle
     internal string Message = "";
     internal string Cue, CustomCue;
     private List<Order> sequence;
+    private int nextAction;
     internal bool Resolving => sequence != null;
-    internal bool Won => !Foes.Any(f => f.Alive);
-    internal bool Lost => !Allies.Any(f => f.Alive);
+    internal bool Won => !Foes.Exists(f => f.Alive);
+    internal bool Lost => !Allies.Exists(f => f.Alive);
     internal Battle(List<Fighter> allies, List<Fighter> foes, bool spectator)
     { Allies = allies; Foes = foes; Spectator = spectator; Plan(); }
     internal IEnumerable<Fighter> Targets(Fighter actor, Move move)
@@ -42,11 +43,12 @@ internal sealed partial class Battle
         actor.Medicine(i) > 0 && (move != Move.BreakBread || Fighter.Food(i)));
     internal void Plan()
     {
-        sequence = null; Acting = null; Orders.Clear(); Round++;
+        sequence = null; nextAction = 0; Acting = null; Orders.Clear(); Manual.Clear(); Round++;
         foreach (var f in Allies.Concat(Foes))
         {
-            f.RefreshGear();
-            f.Guarding = f.Braced = f.Veil = f.Hidden = f.Interrupted = f.Counter = false;
+            if (!f.Alive) continue;
+            if (!f.Enemy && f.PedestalOwner == null) f.RefreshGear();
+            f.Guarding = f.Braced = f.Veil = f.Hidden = f.AmbushReady = f.Interrupted = f.Counter = false;
             f.Covering = f.SnaredBy = f.ForcedTarget = null;
         }
         foreach (var enemy in Foes.Concat(Allies.Where(f => f.Enemy || f.PedestalOwner != null)).Where(f => f.Alive))
@@ -104,7 +106,7 @@ internal sealed partial class Battle
             var opening = skills.FirstOrDefault(m => !Techniques.Ally(m) && !ArtSkill.ByMove.ContainsKey(m));
             if (opening != default) return new(actor, opening, target);
         }
-        if (Round % 2 == 0 && !skills.Any() && (actor.Mana < actor.MaxMana || actor.Stamina < actor.MaxStamina))
+        if (Round % 2 == 0 && skills.Length == 0 && (actor.Mana < actor.MaxMana || actor.Stamina < actor.MaxStamina))
             return new(actor, Move.Guard, actor);
         return new(actor, actor.Bow != null && Ready(actor, Move.Shoot) ? Move.Shoot : Move.Attack, target);
     }
@@ -126,8 +128,12 @@ internal sealed partial class Battle
     internal bool Commit(bool fleeing = false)
     {
         if (Resolving || Won || Lost || (!fleeing && Allies.Any(f => f.Alive && !Orders.ContainsKey(f)))) return false;
-        var actions = fleeing ? new List<Order>() : Orders.Values.Where(o => o.Actor.Alive).ToList();
-        actions.AddRange(Foes.Where(e => e.Alive).Select(e => e.NpcIntent ?? new Order(e, Move.Attack, e.Intent)));
+        var actions = new List<Order>(Orders.Count + Foes.Count);
+        if (!fleeing)
+            foreach (var order in Orders.Values)
+                if (order.Actor.Alive) actions.Add(order);
+        foreach (var enemy in Foes)
+            if (enemy.Alive) actions.Add(enemy.NpcIntent ?? new Order(enemy, Move.Attack, enemy.Intent));
         sequence = actions.OrderByDescending(o => Techniques.Priority(o.Move) + o.Actor.Speed + Mathf.RoundToInt(10 * Mathf.Clamp01(o.Actor.Gear.Speed)) - (o.Actor.Slow > 0 ? 6 : 0)).ToList();
         Manual.Clear();
         return true;
@@ -135,18 +141,20 @@ internal sealed partial class Battle
     internal bool Step()
     {
         Cue = CustomCue = null;
-        if (sequence == null || sequence.Count == 0 || Won || Lost) return false;
-        var order = sequence[0]; sequence.RemoveAt(0);
+        if (sequence == null || nextAction >= sequence.Count || Won || Lost) return false;
+        var order = sequence[nextAction++];
         var a = Acting = order.Actor;
         if (!a.Alive) { Message = a.Name + " is down."; return true; }
         if (a.Stun > 0 || a.Interrupted)
         { a.Stun = Math.Max(0, a.Stun - 1); Message = a.Name + " loses the action."; return true; }
         var m = order.Move;
         var t = a.ForcedTarget?.Alive == true && a.Foe && !Support(a.EnemyAction) && !Techniques.Ally(m) && !Techniques.Self(m) ? a.ForcedTarget : order.Target;
-        if (t == null || !t.Body || (Techniques.Revives(m) ? t.Alive : !t.Alive))
+        bool creature = a.Enemy || (a.Foe && !a.Npc) || a.PedestalOwner != null;
+        bool groupAttack = creature && (Area(a.EnemyAction) || a.EnemyAction == EnemyAction.Shockwave);
+        if (t == null || (!groupAttack && (Techniques.Revives(m) ? t.Alive || !t.Body : !t.Alive)))
         { Message = a.Name + "'s target is no longer available."; return true; }
         Message = a.Name + " uses " + Techniques.Name(m) + " on " + t.Name + ".";
-        if (a.Enemy || (a.Foe && !a.Npc) || a.PedestalOwner != null)
+        if (creature)
         {
             Cue = BattleAudio.EnemyCue(a); CustomCue = Fighter.Read<string>(a.IntentAbility, "soundName", null);
             EnemyAttack(a, t);
@@ -176,7 +184,7 @@ internal sealed partial class Battle
         }
         if (m == Move.Shoot && (a.Bow == null || a.Ammunition()?.TakeCharge() != true))
         { Cue = null; Message = a.Name + " cannot fire."; return; }
-        if (m == Move.Cast && a.Wand == null) { Cue = null; Message = a.Name + " cannot cast."; return; }
+        if (m == Move.Cast && Fighter.Magic(a.Wand) == null) { Cue = null; Message = a.Name + " cannot cast."; return; }
         cost.Pay(a);
         if (ArtSkill.ByMove.TryGetValue(m, out var art)) { UseArt(a, t, art); return; }
         switch (m)
@@ -189,7 +197,7 @@ internal sealed partial class Battle
                 t.Covering = a; a.Guarding = true; a.Counter = m == Move.StandWatch; break;
             case Move.Provoke: t.ForcedTarget = a; a.Guarding = true; break;
             case Move.Snare: t.SnaredBy = a; break;
-            case Move.Stalk: a.Hidden = true; break;
+            case Move.Stalk: a.Hidden = a.AmbushReady = true; break;
             case Move.SteamVeil: t.Veil = true; break;
             case Move.ColdShock: t.Stun = t.Slow = 0; break;
             case Move.Tempo:
@@ -248,6 +256,8 @@ internal sealed partial class Battle
             food -= food / 2; water -= water / 2; sanity -= sanity / 2;
         }
         target.Eat(food, water, sanity);
+        if ((target.PlayerControlled || other?.PlayerControlled == true) && Fighter.Read(edible, "wellFed", false))
+            Player.Instance.statusEffectsTarget.AddStatusEffect(new StatusEffect_WellFed(), 1920, quiet: false);
     }
     private void Strike(Fighter a, Fighter t, Item item, bool ranged = false, bool tired = false)
     {
@@ -257,7 +267,7 @@ internal sealed partial class Battle
         if (!ranged && melee != null && CustomGear.Roll(Fighter.Read(melee, "critChance", 0f) + a.Gear.Critical))
         { damage *= 2; Message += " Critical hit."; }
         Hit(t, damage);
-        if (item != null) a.Wear(item);
+        if (melee != null || (ranged && item != null)) a.Wear(item);
         Message += " " + (before - t.HP) + " damage.";
     }
     private void Hit(Fighter t, int amount, DamageType type = DamageType.Normal, Fighter source = null)
@@ -269,8 +279,8 @@ internal sealed partial class Battle
             if (attacker.Rally > 0) { amount += Math.Max(1, amount / 2); attacker.Rally = 0; }
         }
         int defense = type == DamageType.True ? 0 : Math.Max(0, (t.Armor?.Invoke(type) ?? 0) - (t.Cracked > 0 ? 8 : 0));
-        if (t.Exposed > 0) { amount *= 2; t.Exposed = 0; }
-        if (t.Cracked > 0) amount += Math.Max(1, amount / 4);
+        if (attacker != null && t.Exposed > 0) { amount *= 2; t.Exposed = 0; }
+        if (type != DamageType.True && t.Cracked > 0) amount += Math.Max(1, amount / 4);
         amount = Math.Max(1, Mathf.CeilToInt(amount * Mathf.Pow(.5f, defense / 10f) * (t.Guarding ? .5f : 1f)));
         if (source != null || (Acting != null && Acting.Foe != t.Foe)) t.LastAttacker = (source ?? Acting).Body;
         t.SetHP(t.HP - amount);

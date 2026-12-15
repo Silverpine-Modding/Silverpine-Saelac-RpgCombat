@@ -103,11 +103,17 @@ public sealed partial class Checks : BaseUnityPlugin
         yield return null;
         var bow=ItemLibrary.GetItemByName("Bow",true);
         var quiver=ItemLibrary.GetItemByName("Quiver",true);
+        var empty=ItemLibrary.GetItemByName("Quiver",true);
+        while (empty.GetItemComponent<ItemComponent_Charges>().TakeCharge()) { }
+        Check(Fighter.FindAmmunition(new[] { empty, quiver }, bow.GetItemComponent<ItemComponent_RangedWeapon>()) ==
+            quiver.GetItemComponent<ItemComponent_Charges>(), "archery skips an empty quiver and finds the next charged stack");
         p.worldInventory.inventory.TryAddItem(bow);p.worldInventory.inventory.TryAddItem(quiver);
         if(party)
         {
             Recruit(p);
             var recruited=NeuralNPC.neuralNPCs[NPCName.Darian];
+            FollowerTravelCheck(recruited);
+            CompanionStatsCheck(recruited);
             CompanionRecoveryChecks(p, recruited);
             CombatHost.Ensure().OpenSettings(recruited);
             Click("Front row"); Check(Campaign.Current.For(recruited).BackRow,"recruit shortcut opens battle orders");
@@ -124,6 +130,11 @@ public sealed partial class Checks : BaseUnityPlugin
         Check(h.Battle.Allies.All(f=>f.Art) && h.Battle.Foes.All(f=>f.Art),"native directional art");
         var hero=h.Battle.Allies.First(f=>f.PlayerControlled);
         var foe=h.Battle.Foes[0];
+        MeasureRedraws(h.View);
+        Click("Skills");
+        Check(UnityEngine.Object.FindObjectsOfType<Button>().Any(b => b.name.StartsWith("Shoot\n") && b.interactable),
+            "skills show a usable bow after a redraw");
+        Click("Back");
         if(party && Environment.GetEnvironmentVariable("RPG_COMBAT_PREVIEW") is string preview && preview.Length>0)
             Preview.Capture(preview);
         Click("Guard");
@@ -264,7 +275,7 @@ public sealed partial class Checks : BaseUnityPlugin
             .Distinct().OrderByDescending(Campaign.Key, StringComparer.Ordinal).Take(4).ToArray();
         Check(arrivals.Length == 4 && arrivals.All(CompanionParty.PartyApi.Recruit), "five NPCs can be recruited for the capped battle party");
         var roster = arrivals.Append(original).ToArray();
-        foreach (var npc in roster) { npc.sleeping = false; npc.transform.position = player.transform.position; }
+        foreach (var npc in roster) { npc.sleeping = false; npc.GetComponent<EntityMover>().Teleport(player.transform.GetVector2IntPosition()); }
         var expected = new HashSet<NeuralNPC> { original, arrivals[0], arrivals[1] };
         Check(expected.SetEquals(data.ActiveCompanions()) && arrivals.Skip(2).All(n => data.For(n).Reserve),
             "excess recruits enter reserve without displacing the active three");
@@ -312,11 +323,62 @@ public sealed partial class Checks : BaseUnityPlugin
         if (enemies[0]) UnityEngine.Object.Destroy(enemies[0].gameObject);
         yield return null;
     }
+    private static void MeasureRedraws(BattleView view)
+    {
+        var canvas = GameObject.Find("RPG combat");
+        view.Planning(false);
+        var initial = canvas.GetComponentsInChildren<RectTransform>(true).Length;
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (int i = 0; i < 20; i++) view.Planning(false);
+        clock.Stop();
+        int created = canvas.GetComponentsInChildren<RectTransform>(true).Length - initial;
+        done.Add($"20 planning redraws took {clock.Elapsed.TotalMilliseconds:F1} ms and added {created} UI objects before end of frame");
+        Check(created == 0, "redrawing the same battle reuses its controls");
+    }
+    private static void FollowerTravelCheck(NeuralNPC npc)
+    {
+        var returning = AccessTools.Field(typeof(DefeatTravel), "returning");
+        var mover = npc.GetComponent<EntityMover>();
+        var start = npc.transform.GetVector2IntPosition();
+        if (!Turfs.TryGetTurfGameObjects(start, out var occupants) || !occupants.Contains(npc.gameObject))
+            throw new Exception("Missing registered test follower");
+        Turfs.UnRegister(npc.gameObject);
+        try
+        {
+            returning.SetValue(null, true);
+            mover.Teleport(start + Vector2Int.right);
+            Check(npc.transform.GetVector2IntPosition() == start, "defeat travel leaves an unregistered follower in place");
+        }
+        finally
+        {
+            returning.SetValue(null, false);
+            if (npc.transform.GetVector2IntPosition() == start) Turfs.Register(npc.gameObject);
+        }
+    }
+    private static void CompanionStatsCheck(NeuralNPC npc)
+    {
+        var actor = Fighter.Create(npc.gameObject, false);
+        var person = CompanionParty.CompanionBattleApi.Get(npc);
+        var cached = Fighter.Read<object>(person, "CachedStats", null);
+        var speed = AccessTools.Field(cached.GetType(), "Speed");
+        float old = (float)speed.GetValue(cached);
+        try
+        {
+            speed.SetValue(cached, .75f);
+            actor.RefreshGear();
+            Check(actor.Gear.Speed == .75f, "companion-wide bonuses reach RPG initiative once");
+        }
+        finally { speed.SetValue(cached, old); }
+        var type = AccessTools.TypeByName("SilverpineMods.CustomEnemyLoader.CustomEnemyProjectileAbility");
+        var projectile = (Ability)Activator.CreateInstance(type);
+        projectile.range = 1.5f;
+        Check(Battle.Translate(projectile) == EnemyAction.Projectile, "a short-range custom projectile retains its projectile effects");
+    }
     private static void Recruit(Player player)
     {
         var n=NeuralNPC.neuralNPCs[NPCName.Darian];
         Check(CompanionParty.PartyApi.Recruit(n),"native recruitment");
-        n.transform.position=player.transform.position;
+        n.GetComponent<EntityMover>().Teleport(player.transform.GetVector2IntPosition());
     }
     private static void AllyOrderCheck(Fighter ally,Fighter hero)
     {

@@ -15,7 +15,7 @@ using UnityEngine;
 
 namespace SilverpineRpgCombat;
 
-[BepInPlugin(Id, "Silverpine RPG Combat", "0.3.0")]
+[BepInPlugin(Id, "Silverpine RPG Combat", "0.3.1")]
 [BepInDependency("Saelac.Silverpine.ModdingTools", "1.13.0")]
 [BepInDependency(CustomGear.Loader, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(CustomGear.Expansion, BepInDependency.DependencyFlags.SoftDependency)]
@@ -52,12 +52,12 @@ public sealed class Plugin : BaseUnityPlugin
             var host = CombatHost.Ensure();
             if (host) host.OpenSettings(null, s); else s.Close();
         }, order: 151);
-        if (Chainloader.PluginInfos.TryGetValue(PartyId, out var party))
+        if (Chainloader.PluginInfos.TryGetValue(PartyId, out var party) && party.Instance)
         {
             if (party.Metadata.Version >= new Version(0, 2, 11)) PartyAdapter.Install(patches);
             else Log.LogWarning("Battle orders require Companion Party 0.2.11 or newer. Update the companion plugin alongside RPG Combat.");
         }
-        if (Chainloader.PluginInfos.TryGetValue("Saelac.Silverpine.MonsterDialogue", out var dialogue))
+        if (Chainloader.PluginInfos.TryGetValue("Saelac.Silverpine.MonsterDialogue", out var dialogue) && dialogue.Instance)
         {
             var runtime = dialogue.Instance.GetType().Assembly.GetType("MonsterDialogue.MonsterRuntime");
             var surrender = runtime?.GetMethod("Surrender", BindingFlags.Static | BindingFlags.NonPublic);
@@ -70,8 +70,14 @@ public sealed class Plugin : BaseUnityPlugin
         }
         // Wands also spend durability and energy in their target callback.
         var wand = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == "ArcaneWands")?.GetType("ArcaneWands.ItemComponent_MagicWand");
-        if (wand != null && AccessTools.Method(wand, "OnTargetSelected") is MethodInfo cast)
-            patches.Patch(cast, prefix: new HarmonyMethod(typeof(CombatHooks), nameof(CombatHooks.WandTarget)));
+        if (wand != null)
+        {
+            // Silverpine writes the component's full name without the mod assembly.
+            // Resolve just this missing type, including in older saves and item clones.
+            AppDomain.CurrentDomain.TypeResolve += (_, args) => args.Name == wand.FullName ? wand.Assembly : null;
+            if (AccessTools.Method(wand, "OnTargetSelected") is MethodInfo cast)
+                patches.Patch(cast, prefix: new HarmonyMethod(typeof(CombatHooks), nameof(CombatHooks.WandTarget)));
+        }
         Log.LogInfo("Silverpine RPG Combat ready.");
     }
 }
@@ -103,17 +109,17 @@ internal static class RangedContact
         if (!CombatHost.Ready) return true;
         if (CombatHost.Busy) return false;
         var player = Player.Instance;
-        string ammo = Fighter.Read<string>(__instance, "ammunitionItemName", null);
         if (player.statusEffectsTarget.HasStatusEffectOfType<StatusEffect_Confused>() || player.energy.Value < 20 ||
-            player.worldInventory.inventory.GetItemByName(ammo)?.GetItemComponent<ItemComponent_Charges>()?.HasCharge() != true)
+            Fighter.FindAmmunition(player.worldInventory.inventory.items, __instance) == null)
         {
             UpperNotificationUI.Instance.OneOff("The bow needs a clear aim, 20 energy and ammunition.");
             return false;
         }
         // Keep range and line of sight at target selection. The battle command consumes the shot.
-        Targetable.StartTargetingMode(go => go.GetComponent<Enemy>() && TurfCollider.CanSeePlayer(go.transform)
-            && Vector2.Distance(go.transform.position, Player.Instance.transform.position) < 6f,
-            target => { if (target && CombatHost.Contact(player.gameObject, target.gameObject)) CombatHost.Ensure().OpeningBow = __instance.item; }, false);
+        Targetable.StartTargetingMode(go => go.TryGetComponent<Enemy>(out var enemy) && enemy.isActiveAndEnabled &&
+            (go.transform.position - player.transform.position).sqrMagnitude < 36f && !Plugin.Pacified(enemy) &&
+            go.GetComponent<Damagable>()?.HP > 0 && TurfCollider.CanSeePlayer(go.transform),
+            target => { if (target) CombatHost.Contact(player.gameObject, target.gameObject, __instance.item); }, false);
         return false;
     }
 }
@@ -121,15 +127,15 @@ internal static class RangedContact
 [HarmonyPatch(typeof(Enemy), "OnPreProcessTurn")]
 internal static class EnemyContact
 {
-    [HarmonyPriority(Priority.Last)]
-    private static bool Prefix(Enemy __instance, bool ___passive, List<Ability> ___abilities)
+    // Let Silverpine advance cooldowns, test visibility and cancel long interactions.
+    // AbilityContact intercepts the actual attack before it can change the world.
+    [HarmonyPriority(Priority.First)]
+    private static bool Prefix(Enemy __instance, ref bool ___inCombat)
     {
         if (CombatHost.Busy) return false;
-        if (___passive || !CombatHost.Ready || ___abilities == null || Player.Instance.IsInvisible() ||
-            !TurfCollider.CanSeePlayer(__instance.transform)) return true;
-        var distance = Vector2.Distance(__instance.transform.position, Player.Instance.transform.position);
-        if (!___abilities.Any(a => distance < a.range && Fighter.Read(a, "cooldownCounter", 0) <= 1)) return true;
-        return !CombatHost.Contact(__instance.gameObject, Player.Instance.gameObject);
+        if (!CombatHost.Instance || !CombatHost.Instance.IsEscaped(__instance)) return true;
+        ___inCombat = false;
+        return false;
     }
 }
 
@@ -145,12 +151,16 @@ internal static class AbilityContact
             Type[] types;
             try { types = assembly.GetTypes(); }
             catch (ReflectionTypeLoadException ex) { types = ex.Types; }
-            foreach (var t in types.Where(t => t != null && !t.IsAbstract && t.IsSubclassOf(typeof(Ability))))
-                if (AccessTools.DeclaredMethod(t, "UseOn") is MethodInfo method) yield return method;
+            foreach (var t in types)
+            {
+                if (t == null || !t.IsSubclassOf(typeof(Ability)) || t.ContainsGenericParameters) continue;
+                var method = t.GetMethod(nameof(Ability.UseOn), BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly,
+                    null, new[] { typeof(GameObject) }, null);
+                if (method != null && !method.IsAbstract) yield return method;
+            }
         }
     }
-    static bool Prefix(Ability __instance, GameObject __0) =>
-        !CombatHost.Contact(Fighter.Read<GameObject>(__instance, "owner", null), __0);
+    static bool Prefix(GameObject ___owner, GameObject __0) => !CombatHost.Contact(___owner, __0);
 }
 
 [HarmonyPatch(typeof(Damagable), nameof(Damagable.TakeDamage))]
@@ -240,28 +250,33 @@ internal static class NativeEnemyRank
         var rank = Scaling.Record(enemy);
         using var writer = data.CreateBinaryWriter();
         writer.Write(rank.Seed); writer.Write(rank.Level); writer.Write(rank.NativeHP); writer.Write(rank.BattleHP);
-        writer.Write(rank.Resources.ManaPoints); writer.Write(rank.Resources.LastMaxMana); writer.Write(rank.Resources.StaminaPoints);
+        writer.Write(rank.Resources?.ManaPoints ?? 0); writer.Write(rank.Resources?.LastMaxMana ?? 0); writer.Write(rank.Resources?.StaminaPoints ?? 100);
         data.AddToStorage(Key, writer);
     }
     private static void Load(VersionSafeStorage data, Enemy enemy)
     {
         Scaling.Forget(enemy);
-        if (data.TryCreateBinaryReader(Key, out var reader))
+        // TryCreateBinaryReader logs an error for every missing key in pre-mod saves.
+        var fields = Fighter.Read<Dictionary<string, object>>(data, "storage", null);
+        if (fields != null && (!fields.TryGetValue(Key, out var raw) || raw is not byte[]))
         {
-            using (reader)
-            {
-                var rank = new EnemyRank {
-                    Seed = reader.ReadInt32(), Level = reader.ReadInt32(), NativeHP = reader.ReadInt32(), BattleHP = reader.ReadInt32()
-                };
-                if (reader.BaseStream.Length - reader.BaseStream.Position >= 3 * sizeof(int))
-                {
-                    rank.Resources.ManaPoints = reader.ReadInt32();
-                    rank.Resources.LastMaxMana = reader.ReadInt32();
-                    rank.Resources.StaminaPoints = Mathf.Clamp(reader.ReadInt32(), 0, 100);
-                }
-                Scaling.LoadRecord(enemy, rank);
-            }
+            Scaling.RestoreEnemy(enemy);
+            return;
         }
-        else Scaling.RestoreEnemy(enemy);
+        if (!data.TryCreateBinaryReader(Key, out var reader)) return;
+        using (reader)
+        {
+            if (reader.BaseStream.Length < 4 * sizeof(int)) { Scaling.RestoreEnemy(enemy); return; }
+            var rank = new EnemyRank {
+                Seed = reader.ReadInt32(), Level = reader.ReadInt32(), NativeHP = reader.ReadInt32(), BattleHP = reader.ReadInt32()
+            };
+            if (reader.BaseStream.Length - reader.BaseStream.Position >= 3 * sizeof(int))
+            {
+                int mana = reader.ReadInt32(), cap = reader.ReadInt32(), stamina = Mathf.Clamp(reader.ReadInt32(), 0, 100);
+                if (cap > 0 || stamina != 100)
+                    rank.Resources = new Training { ManaPoints = mana, LastMaxMana = cap, StaminaPoints = stamina };
+            }
+            Scaling.LoadRecord(enemy, rank);
+        }
     }
 }

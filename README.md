@@ -1,8 +1,16 @@
-# Silverpine RPG Combat 0.3.0
+# Silverpine RPG Combat 0.3.1
 
 Classic side-view, round-based battles for Silverpine 1.7.3 and BepInEx 5. Silverpine Modding Tools 1.13.0 or later is required.
 
 [Download RPG Combat](https://github.com/Silverpine-Modding/Silverpine-Saelac-RpgCombat/releases/latest) · [Download Modding Tools](https://github.com/Silverpine-Modding/Silverpine-Saelac-Modding-Tools/releases/latest)
+
+## Changes in 0.3.1
+
+- Battle menus reuse their controls, and enemies spend less time choosing actions and searching for reinforcements.
+- Hostile encounters respect the game's attack range and cooldowns. Area attacks still hit survivors if the first target falls. **Stalk** hides the user all round and ambushes the first attacker even in a solo fight.
+- Bows skip empty quivers. Unarmed attacks preserve unrelated held items. Companion Party bonuses carry into battle, and short-range custom projectiles retain their effects.
+- With Arcane Wands installed, Silverpine can restore a wand's spell and the remaining item components when loading saves or copying items.
+- Returning to Silverpine after defeat skips NPCs still moving or missing from their map tile. Older enemy records load with full combat resources when those fields are absent.
 
 ## Playing
 
@@ -68,7 +76,7 @@ Player-facing battles play action sounds through Silverpine’s effects mixer. S
 
 ## Installation and verification
 
-Install BepInEx 5 and Modding Tools 1.13.0 or later. With Silverpine closed, extract `SilverpineRpgCombat-0.3.0.zip` into the game directory containing `Silverpine.exe`. For a manual install, place the standalone DLL in `BepInEx/plugins/SilverpineRpgCombat/`. Profession data and settings travel with the native save in its Modding Tools companion file.
+Install BepInEx 5 and Modding Tools 1.13.0 or later. With Silverpine closed, extract the RPG Combat release ZIP into the game directory containing `Silverpine.exe`. For a manual install, place the standalone DLL in `BepInEx/plugins/SilverpineRpgCombat/`. Profession data and settings travel with the native save in its Modding Tools companion file.
 
 To build from a standalone checkout, install the .NET SDK and place Companion Party 0.2.11 or later in `BepInEx/plugins/CompanionParty/` for its compile-time API. Companion Party is optional when playing. Run the following command from the checkout, substituting your game directory. [Companion Party releases](https://github.com/Silverpine-Modding/Silverpine-Saelac-CompanionParty/releases/latest)
 

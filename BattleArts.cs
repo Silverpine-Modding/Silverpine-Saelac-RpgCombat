@@ -11,9 +11,9 @@ internal sealed partial class Battle
 
     private void Advance(Fighter target)
     {
-        int index = sequence.FindIndex(o => o.Actor == target);
-        if (index <= 0) return;
-        var next = sequence[index]; sequence.RemoveAt(index); sequence.Insert(0, next);
+        int index = sequence.FindIndex(nextAction, o => o.Actor == target);
+        if (index <= nextAction) return;
+        var next = sequence[index]; sequence.RemoveAt(index); sequence.Insert(nextAction, next);
     }
     private void UseArt(Fighter actor, Fighter target, ArtSkill art)
     {
@@ -41,7 +41,7 @@ internal sealed partial class Battle
                 healing += f.HP - before;
             }
             if (!f.Alive) continue;
-            if (art.Has(Effect.Cleanse)) f.Stun = f.Poison = f.Slow = f.Burn = f.Confused = 0;
+            if (art.Has(Effect.Cleanse)) f.Stun = f.Poison = f.Slow = f.Burn = f.Confused = f.Cracked = f.Exposed = 0;
             if (art.Has(Effect.Slow)) f.Slow = 3;
             if (art.Has(Effect.Poison)) f.Poison = 3;
             if (art.Has(Effect.Crack)) f.Cracked = 3;
